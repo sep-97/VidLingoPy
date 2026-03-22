@@ -1,16 +1,16 @@
 import sys
 import os
+import re
 import vlc
 import pysrt
 import pandas as pd
+from transformers import MT5ForConditionalGeneration, MT5Tokenizer
 from PyQt6.QtGui import QFontMetrics
-
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QPushButton,
     QVBoxLayout, QHBoxLayout, QFileDialog,
-    QFrame, QLabel, QSlider, QDialog
+    QFrame, QLabel, QSlider, QDialog, QMessageBox
 )
-
 from PyQt6.QtCore import Qt, QTimer
 
 
@@ -20,19 +20,54 @@ def resource_path(path):
     return os.path.join(os.path.abspath("."), path)
 
 
+def is_persian(text: str) -> bool:
+    return any('\u0600' <= c <= '\u06FF' for c in text)
 
-# ✅ کلاس پاپ‌آپ کوچک برای تأیید ذخیره کلمه
+
+def normalize_word(word: str) -> str:
+    word = word.strip()
+    word = re.sub(r"[.,!?\"'(){}\[\]:;،؛؟]+", "", word)
+    return word.strip()
+class OfflineTranslator:
+    def __init__(self):
+        self.tokenizer = None
+        self.model = None
+
+    def _ensure_loaded(self):
+        if self.model is None:
+            model_name = "persiannlp/mt5-small-parsinlu-opus-translation_fa_en"
+            print(f"[Translator] Loading model: {model_name}")
+            self.tokenizer = MT5Tokenizer.from_pretrained(model_name)
+            self.model = MT5ForConditionalGeneration.from_pretrained(model_name)
+
+    def translate(self, text: str) -> str:
+        clean = normalize_word(text)
+        if not clean:
+            return ""
+
+        if not is_persian(clean):
+            raise ValueError("Only Persian to English is enabled right now.")
+
+        self._ensure_loaded()
+        inputs = self.tokenizer(clean, return_tensors="pt", truncation=True)
+        outputs = self.model.generate(**inputs, max_new_tokens=64)
+        return self.tokenizer.decode(outputs[0], skip_special_tokens=True)
+                
 class WordPopup(QDialog):
-    def __init__(self, word, parent=None):
+    def __init__(self, word, translation, parent=None):
         super().__init__(parent)
 
         self.word = word
+        self.translation = translation
+
         self.setWindowTitle("Save Word")
-        self.setFixedSize(250, 150)
+        self.setFixedSize(320, 180)
 
         layout = QVBoxLayout()
-        label = QLabel(f"Selected word:\n\n{word}")
+
+        label = QLabel(f"Selected word:\n\n{word}\n\nTranslation:\n{translation}")
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setWordWrap(True)
         layout.addWidget(label)
 
         btn_layout = QHBoxLayout()
@@ -44,7 +79,6 @@ class WordPopup(QDialog):
 
         self.setLayout(layout)
 
-        # دکمه‌ها
         save_btn.clicked.connect(self.accept)
         cancel_btn.clicked.connect(self.reject)
 
@@ -62,14 +96,11 @@ class SubtitleLabel(QLabel):
 
         space_width = fm.horizontalAdvance(" ")
         x_click = event.position().x()
-
         text_width = fm.horizontalAdvance(text)
 
-        # تشخیص جهت متن
         is_rtl = any('\u0600' <= c <= '\u06FF' for c in text)
 
         if is_rtl:
-            # شروع از سمت راست
             current_x = (self.width() + text_width) / 2
             for word in words:
                 word_width = fm.horizontalAdvance(word)
@@ -80,9 +111,7 @@ class SubtitleLabel(QLabel):
                 current_x -= word_width + space_width
             else:
                 clicked_word = words[-1]
-
         else:
-            # متن چپ به راست
             current_x = (self.width() - text_width) / 2
             for word in words:
                 word_width = fm.horizontalAdvance(word)
@@ -93,19 +122,27 @@ class SubtitleLabel(QLabel):
             else:
                 clicked_word = words[-1]
 
-        clicked_word = clicked_word.strip(".,!?\"'()[]{}")
+        clicked_word = normalize_word(clicked_word)
 
-        popup = WordPopup(clicked_word, self)
+        main_window = self.window()
+        if not hasattr(main_window, "translator"):
+            QMessageBox.warning(self, "Translation Error", "Translator is not initialized.")
+            return
+
+        try:
+            translation = main_window.translator.translate(clicked_word)
+        except Exception as e:
+            QMessageBox.warning(self, "Translation Error", str(e))
+            return
+
+        popup = WordPopup(clicked_word, translation, self)
         if popup.exec():
-            main_window = self.window()
             if hasattr(main_window, "save_word"):
-                main_window.save_word(clicked_word)
+                main_window.save_word(clicked_word, translation)
 
         super().mouseDoubleClickEvent(event)
 
 
-
-# ✅ کلاس اصلی پخش‌کننده ویدیو
 class VideoPlayer(QWidget):
     def __init__(self):
         super().__init__()
@@ -114,7 +151,8 @@ class VideoPlayer(QWidget):
         self.resize(1000, 700)
         self.setAcceptDrops(True)
 
-        # video frame
+        self.translator = OfflineTranslator()
+
         self.video_frame = QFrame()
         self.video_frame.setStyleSheet("background:black")
 
@@ -127,28 +165,26 @@ class VideoPlayer(QWidget):
         video_layout.setSpacing(0)
         video_layout.addWidget(self.video_frame)
 
-        # buttons
         self.open_btn = QPushButton("Open Video")
+        self.mute_btn = QPushButton("Mute")
         self.play_btn = QPushButton("Play")
         self.pause_btn = QPushButton("Pause")
         self.sub_btn = QPushButton("Add Subtitle")
 
-        # seek slider
         self.seek_slider = QSlider(Qt.Orientation.Horizontal)
         self.seek_slider.setRange(0, 1000)
 
-        # volume slider
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setRange(0, 100)
         self.volume_slider.setValue(80)
 
-        # buttons layout
         btn_layout = QHBoxLayout()
         btn_layout.addWidget(self.open_btn)
         btn_layout.addWidget(self.play_btn)
         btn_layout.addWidget(self.pause_btn)
         btn_layout.addWidget(self.sub_btn)
         btn_layout.addWidget(self.volume_slider)
+        btn_layout.addWidget(self.mute_btn)
 
         layout = QVBoxLayout()
         layout.addWidget(self.video_container)
@@ -156,7 +192,6 @@ class VideoPlayer(QWidget):
         layout.addLayout(btn_layout)
         self.setLayout(layout)
 
-        # VLC Setup
         vlc_dir = resource_path("vlc_path")
         os.environ["VLC_PLUGIN_PATH"] = os.path.join(vlc_dir, "plugins")
 
@@ -166,7 +201,6 @@ class VideoPlayer(QWidget):
         if sys.platform.startswith("win"):
             self.player.set_hwnd(int(self.video_frame.winId()))
 
-        # subtitles
         self.subtitles = []
         self.sub_labels = []
 
@@ -183,22 +217,28 @@ class VideoPlayer(QWidget):
             label.show()
             self.sub_labels.append(label)
 
-        # timer
         self.timer = QTimer()
         self.timer.setInterval(200)
         self.timer.timeout.connect(self.update_ui)
 
-        # events
         self.open_btn.clicked.connect(self.open_video)
         self.play_btn.clicked.connect(self.play_video)
         self.pause_btn.clicked.connect(self.pause_video)
         self.sub_btn.clicked.connect(self.load_subtitle)
         self.seek_slider.sliderMoved.connect(self.set_position)
         self.volume_slider.valueChanged.connect(self.set_volume)
+        self.mute_btn.clicked.connect(self.toggle_mute)
 
+    def toggle_mute(self):
+        is_muted = self.player.audio_get_mute()
+        self.player.audio_set_mute(not is_muted)
 
-    # ✅ ذخیره کلمه در فایل اکسل
-    def save_word(self, word):
+        if not is_muted:
+            self.mute_btn.setText("Unmute")
+        else:
+            self.mute_btn.setText("Mute")
+
+    def save_word(self, word, translation):
         if not hasattr(self, "video_name"):
             return
 
@@ -206,15 +246,17 @@ class VideoPlayer(QWidget):
 
         if os.path.exists(filename):
             df = pd.read_excel(filename)
+            if "Word" not in df.columns:
+                df["Word"] = ""
+            if "Translation" not in df.columns:
+                df["Translation"] = ""
         else:
-            df = pd.DataFrame(columns=["Word"])
+            df = pd.DataFrame(columns=["Word", "Translation"])
 
-        df.loc[len(df)] = [word]
+        df.loc[len(df)] = [word, translation]
         df.to_excel(filename, index=False)
-        print("saved:", word)
+        print("saved:", word, "->", translation)
 
-
-    # -------- open video --------
     def open_video(self):
         file, _ = QFileDialog.getOpenFileName(self, "Open Video")
 
@@ -230,13 +272,11 @@ class VideoPlayer(QWidget):
             self.player.play()
             self.timer.start()
 
-
     def play_video(self):
         self.player.play()
 
     def pause_video(self):
         self.player.pause()
-
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -256,15 +296,12 @@ class VideoPlayer(QWidget):
         self.player.play()
         self.timer.start()
 
-
     def set_position(self, position):
         self.player.set_position(position / 1000)
 
     def set_volume(self, value):
         self.player.audio_set_volume(value)
 
-
-    # -------- subtitle load --------
     def load_subtitle(self):
         if len(self.subtitles) >= 5:
             return
@@ -273,7 +310,7 @@ class VideoPlayer(QWidget):
         if not file:
             return
 
-        encodings = ["utf-8-sig","cp1256","windows-1252","iso-8859-1"]
+        encodings = ["utf-8-sig", "cp1256", "windows-1252", "iso-8859-1"]
         subs = None
 
         for enc in encodings:
@@ -286,8 +323,6 @@ class VideoPlayer(QWidget):
         if subs:
             self.subtitles.append(subs)
 
-
-    # -------- update ui --------
     def update_ui(self):
         if not self.player.is_playing():
             return
@@ -299,7 +334,6 @@ class VideoPlayer(QWidget):
             self.seek_slider.blockSignals(False)
 
         self.update_subtitles()
-
 
     def update_subtitles(self):
         time = self.player.get_time()
@@ -324,7 +358,6 @@ class VideoPlayer(QWidget):
             y = frame_h - (i + 1) * 50
             label.move(20, y)
 
-
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_F:
             if self.isFullScreen():
@@ -332,6 +365,13 @@ class VideoPlayer(QWidget):
             else:
                 self.showFullScreen()
 
+        elif event.key() == Qt.Key.Key_Up:
+            vol = min(100, self.volume_slider.value() + 5)
+            self.volume_slider.setValue(vol)
+
+        elif event.key() == Qt.Key.Key_Down:
+            vol = max(0, self.volume_slider.value() - 5)
+            self.volume_slider.setValue(vol)
 
 
 if __name__ == "__main__":
