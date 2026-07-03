@@ -1,0 +1,11 @@
+Package: vidlingo-studio
+Version: 1.0.0
+Section: video
+Priority: optional
+Architecture: amd64
+Maintainer: VidLingo <support@vidlingo.local>
+Depends: ffmpeg, vlc, libvlc5
+Description: Offline video player with clickable subtitle translation
+ VidLingo Studio plays video through VLC, discovers embedded subtitle tracks,
+ converts text subtitles into clickable overlays, and translates selected words
+ locally with the bundled NLLB model.

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=VidLingo Studio
+Comment=Offline video player with clickable subtitle translation
+Exec=/usr/bin/vidlingo-studio
+Icon=applications-multimedia
+Terminal=false
+Categories=AudioVideo;Video;Education;
+StartupNotify=true
