@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+*.xlsx
+
+# Local models and runtime assets
+models/
+vlc_path/
+
+# Generated build and package output
+build/
+build-linux/
+dist/
+dist-linux/
+installer-output/
+
+# Virtual environments and tool caches
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
